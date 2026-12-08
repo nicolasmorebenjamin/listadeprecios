@@ -295,7 +295,7 @@ const BASE_PRODUCTOS = [
   ]],
   ["🍖","Matambres",[
     {n:"Matambre carne serrano", p:null, img:"images/matambre-carne-serrano.webp"},
-    {n:"Matambre Cerdo serrano", p:null, img:"images/fotos-cliente/matambre-cerdo-serrano.webp"},
+    
     {n:"Matambre carne imperial", p:null, img:"images/fotos-cliente/matambre-carne-imperial.webp"},
     {n:"Matambre pollo imperial", p:null, img:""},
     {n:"Fiambre de pollo 214", p:null, img:"images/externas/fiambre-de-pollo-214.webp"}
@@ -330,7 +330,7 @@ const BASE_PRODUCTOS = [
     {n:"Ac. Negra s/carozo x 2 kg", p:null, img:""},
     {n:"Pickles x 2kg", p:null, img:""},
     {n:"Ajíes en frasco x 900 gr", p:null, img:""},
-    {n:"Berenjenas x 1 kg", p:null, img:""},
+    {n:"Berenjenas x 2 kg", p:13800, img:""},
     {n:"Anchoas 60 x 3 unidades", p:null, img:"", img:"images/externas/anchoas-60-x-3-unidades.webp"},
     {n:"Pepinillo x 2 kg", p:null, img:""},
     {n:"Pickle x 5 kg", p:null, img:"", img:"images/externas/pickle-x-5-kg.webp"},
@@ -646,16 +646,40 @@ const carrito = new Map();
 let modoPedido = false;
 let detallesPedidoAbiertos = false;
 const escaparHtml = texto => String(texto).replace(/[&<>"']/g, caracter => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[caracter]));
+// Todo se pide por unidad (pieza, horma, bulto). Lo que tiene precio por kg no
+// tiene un peso fijo, así que en el mensaje va el precio por kg como referencia
+// y no entra en el total.
 function urlPedido(telefono) {
+  let totalFijo = 0;
+  let hayPorKg = false;
+  let hayAConsultar = false;
   const detalle = Array.from(carrito.entries()).map(([clave, cantidad]) => {
     const [si, xi] = clave.split('-').map(Number);
     const producto = S[si] && S[si].a[xi];
-    return producto ? '- ' + cantidad + ' × ' + producto.n : '';
+    if (!producto) return '';
+    const u = unidad(producto, S[si].t);
+    let precio;
+    if (sinPrecio(producto.p)) {
+      hayAConsultar = true;
+      precio = 'precio a consultar';
+    } else if (u) {
+      hayPorKg = true;
+      precio = fm(producto.p) + '/' + u;
+    } else {
+      totalFijo += Number(producto.p) * cantidad;
+      precio = fm(Number(producto.p) * cantidad);
+    }
+    return '- ' + cantidad + ' u · ' + producto.n + ' (' + precio + ')';
   }).filter(Boolean).join('\n');
-  return 'https://wa.me/' + telefono + '?text=' + encodeURIComponent('Hola, quiero hacer este pedido:\n\n' + detalle);
+  const notas = [];
+  if (totalFijo > 0) notas.push('Total productos con precio fijo: ' + fm(totalFijo));
+  if (hayPorKg) notas.push('Los productos por kg se cobran según el peso.');
+  if (hayAConsultar) notas.push('Hay productos con precio a consultar.');
+  const pie = notas.length ? '\n\n' + notas.join('\n') : '';
+  return 'https://wa.me/' + telefono + '?text=' + encodeURIComponent('Hola, quiero hacer este pedido:\n\n' + detalle + pie);
 }
 function renderPedido() {
-  const total = Array.from(carrito.values()).reduce((suma, cantidad) => suma + cantidad, 0);
+  const total = carrito.size; // cantidad de productos distintos
   const boton = $('orderToggle');
   boton.textContent = (modoPedido ? 'Terminar' : (total ? 'Seguir agregando' : 'Cargar pedido')) + (total ? ' · ' + total : '');
   boton.setAttribute('aria-pressed', String(modoPedido));
@@ -674,7 +698,7 @@ function renderPedido() {
     const [si, xi] = clave.split('-').map(Number);
     const producto = S[si] && S[si].a[xi];
     if (!producto) return '';
-    return '<li><span class="order-product">' + escaparHtml(producto.n) + '<small>' + escaparHtml(fm(producto.p) + (!sinPrecio(producto.p) && unidad(producto, S[si].t) ? ' /' + unidad(producto, S[si].t) : '')) + '</small></span><div class="order-quantity"><button type="button" data-action="minus" data-key="' + clave + '" aria-label="Quitar uno">−</button><b>' + cantidad + '</b><button type="button" data-action="plus" data-key="' + clave + '" aria-label="Agregar uno">+</button></div></li>';
+    return '<li><span class="order-product">' + escaparHtml(producto.n) + '<small>' + escaparHtml(fm(producto.p) + (!sinPrecio(producto.p) && unidad(producto, S[si].t) ? ' /' + unidad(producto, S[si].t) : '')) + '</small></span><div class="order-quantity"><button type="button" data-action="minus" data-key="' + clave + '" aria-label="Quitar uno">−</button><b>' + cantidad + ' u</b><button type="button" data-action="plus" data-key="' + clave + '" aria-label="Agregar uno">+</button></div></li>';
   }).join('');
   $('sendSebastian').href = total ? urlPedido('5491153442331') : '#';
   $('sendDaniel').href = total ? urlPedido('5491161943773') : '#';
@@ -695,13 +719,13 @@ function renderPedido() {
 
 function R() {
   const palabras = norm($('q').value).split(' ').filter(Boolean);$('catsSelect').innerHTML = '<option value="" disabled selected>Ir a una categoría...</option>' + 
-    S.map((s, i) => `<option value="${i}">${s.e} ${s.t}</option>`).join('');
+    S.map((s, i) => s.a.some(x => !x.oculto) ? `<option value="${i}">${s.e} ${s.t}</option>` : '').join('');
 
 
   $('l').innerHTML = S.map((s, si) => {
     const grupos = new Map();
     s.a.forEach((x, xi) => {
-      if (!coincide(x, s.t, palabras)) return;
+      if (x.oculto || !coincide(x, s.t, palabras)) return;
       const grupo = x.g || '';
       if (!grupos.has(grupo)) grupos.set(grupo, []);
       grupos.get(grupo).push(`<div class="card"><div class="ph${x.img ? '' : ' empty'}">${x.img ? `<img${x.crop ? ` class="crop-${x.crop}"` : ''} src="${x.img}" referrerpolicy="no-referrer" alt="${x.n}" tabindex="0" role="button" aria-label="Ampliar foto de ${x.n}" title="Ampliar foto" loading="lazy" onerror="this.parentNode.classList.add('empty');this.outerHTML='<span aria-hidden=&quot;true&quot;>${s.e}</span>'">` : `<span aria-hidden="true">${s.e}</span>`}</div><div class="n">${x.n}</div>${precioHtml(x, s.t)}<button class="add-product" type="button" data-key="${si}-${xi}" aria-label="Agregar al pedido" aria-pressed="false">+</button><button class="remove-product" type="button" data-key="${si}-${xi}" aria-label="Quitar del pedido" aria-hidden="true" disabled>−</button></div>`);
@@ -741,11 +765,84 @@ const ALIAS_PRECIOS = {
   "jamon crudo sin cuero el rey": "jamon crudo el rey",
   "provoleta aa": "provoleta doble a",
   "mortadela c/pistacho bocatti": "mortadela c /pistacho bocatti",
-  "aceit negras s/carozo x 5 kg": "aceit negras s/carozo x 5 k g"
+  "aceit negras s/carozo x 5 kg": "aceit negras s/carozo x 5 k g",
+  "pategras la paulina": "pategras paulina",
+  "fontina paulina": "fontina la paulina"
 };
 
 
+const copiarBase = () => BASE_PRODUCTOS.map(([e,t,a])=>({e,t,a:a.map(x=>({...x, img: x.img||null}))}));
+function claveEnDoc(nombre, doc) {
+  const k = norm(nombre);
+  if (doc.has(k)) return k;
+  return ALIAS_PRECIOS[k] && doc.has(ALIAS_PRECIOS[k]) ? ALIAS_PRECIOS[k] : null;
+}
+const tituloSeccion = seccion => {
+  const t = seccion.replace(/\s*\(\d+\)$/, '').toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+// Con la lista completa del doc (_lista = [[nombre, precio, sección], ...]):
+// - lo que se borró del doc se oculta de la página,
+// - lo que se agregó aparece en la categoría donde están sus vecinos de la misma
+//   sección del doc (o en una categoría nueva si la sección es nueva),
+// - lo que no tiene precio en el doc muestra "Consultar".
+function aplicarLista(lista) {
+  const doc = new Map();
+  lista.forEach(([nombre, precio, seccion]) => {
+    const k = norm(String(nombre));
+    if (k && !doc.has(k)) doc.set(k, { nombre: String(nombre), precio: precio, seccion: seccion || '' });
+  });
+  const nuevoS = copiarBase();
+  const usadas = new Set();
+  const votos = new Map(); // sección del doc -> cuántos productos tiene en cada categoría/grupo
+  let total = 0, encontrados = 0;
+  nuevoS.forEach((cat, si) => cat.a.forEach(prod => {
+    total++;
+    const k = claveEnDoc(prod.n, doc);
+    if (!k) { prod.oculto = true; return; }
+    encontrados++;
+    usadas.add(k);
+    const item = doc.get(k);
+    prod.p = item.precio;
+    const destino = si + '|' + (prod.g || '');
+    if (!votos.has(item.seccion)) votos.set(item.seccion, new Map());
+    const v = votos.get(item.seccion);
+    v.set(destino, (v.get(destino) || 0) + 1);
+  }));
+  // Seguridad: si casi nada coincide, el doc se leyó mal; no se toca la lista.
+  if (encontrados < total / 2) return false;
+  const destinos = new Map();
+  votos.forEach((v, seccion) => {
+    const [destino] = [...v.entries()].sort((a, b) => b[1] - a[1])[0];
+    const [si, g] = destino.split('|');
+    destinos.set(seccion, { si: Number(si), g: g || undefined });
+  });
+  doc.forEach((item, k) => {
+    if (usadas.has(k)) return;
+    let d = destinos.get(item.seccion);
+    if (!d) {
+      nuevoS.push({ e: '🛒', t: item.seccion ? tituloSeccion(item.seccion) : 'Otros productos', a: [] });
+      d = { si: nuevoS.length - 1 };
+      destinos.set(item.seccion, d);
+    }
+    nuevoS[d.si].a.push({ n: item.nombre, p: item.precio, g: d.g, img: null });
+  });
+  S = nuevoS;
+  // Si algo del pedido se borró del doc, se saca del pedido.
+  for (const clave of [...carrito.keys()]) {
+    const [si, xi] = clave.split('-').map(Number);
+    const prod = S[si] && S[si].a[xi];
+    if (!prod || prod.oculto) carrito.delete(clave);
+  }
+  return true;
+}
+
 function aplicarPrecios(preciosDocs) {
+  if (Array.isArray(preciosDocs._lista) && aplicarLista(preciosDocs._lista)) {
+    R();
+    return;
+  }
   S.forEach(cat => {
     cat.a.forEach(prod => {
       const pBuscado = norm(prod.n);
@@ -882,15 +979,23 @@ renderPedido();
 $('up').onclick = () => scrollTo({ top: 0, behavior: 'smooth' });
 
 
+// Muestra cuándo cambiaron los precios por última vez (dato que manda la fuente
+// en "_actualizado"), no la hora a la que entró el visitante.
+function textoActualizacion(fechaIso) {
+  const fecha = fechaIso ? new Date(fechaIso) : null;
+  if (!fecha || isNaN(fecha)) return 'Lista de precios vigente';
+  const zona = { timeZone: 'America/Argentina/Buenos_Aires' };
+  return 'Precios actualizados el ' + fecha.toLocaleDateString('es-AR', { ...zona, day: 'numeric', month: 'long' }) + ' · ' + fecha.toLocaleTimeString('es-AR', { ...zona, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' h';
+}
+
 async function actualizarPrecios() {
   const status = $('syncStatus');
   try {
     const preciosDocs = await cargarPrecios();
     if (!preciosDocs || !Object.keys(preciosDocs).length) throw new Error('La lista de precios está vacía');
     aplicarPrecios(preciosDocs);
-    const ahora = new Date();
     status.classList.remove('is-stale');
-    status.textContent = 'Precios actualizados al ' + ahora.toLocaleDateString('es-AR', { day: 'numeric', month: 'long' }) + ' · ' + ahora.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' h';
+    status.textContent = textoActualizacion(preciosDocs._actualizado);
   } catch (error) {
     try {
       const respaldo = await fetch('precios.json?_cb=' + Date.now(), { cache: 'no-store' }).then(r => {
@@ -900,7 +1005,7 @@ async function actualizarPrecios() {
       if (!respaldo || !Object.keys(respaldo).length) throw new Error('El respaldo de precios está vacío');
       aplicarPrecios(respaldo);
       status.classList.add('is-stale');
-      status.textContent = 'Mostrando la última lista guardada; se reintentará la sincronización.';
+      status.textContent = textoActualizacion(respaldo._actualizado) + ' (lista guardada)';
     } catch (errorRespaldo) {
       R();
       status.classList.add('is-stale');
